@@ -58,6 +58,21 @@
     return type === "css" ? findByCss(selector) : findByXPath(selector);
   }
 
+  /**
+   * 要素がviewport内に見えているか判定
+   */
+  function isInViewport(el) {
+    const rect = el.getBoundingClientRect();
+    return (
+      rect.top >= 0 &&
+      rect.left >= 0 &&
+      rect.bottom <= window.innerHeight &&
+      rect.right <= window.innerWidth &&
+      rect.width > 0 &&
+      rect.height > 0
+    );
+  }
+
   // --- Marker ---
 
   function removeMarker() {
@@ -84,9 +99,11 @@
     document.documentElement.appendChild(m);
   }
 
-  function drawMarker(el) {
+  function drawMarker(el, doScroll) {
     removeMarker();
-    el.scrollIntoView({ behavior: "instant", block: "center", inline: "center" });
+    if (doScroll) {
+      el.scrollIntoView({ behavior: "instant", block: "center", inline: "center" });
+    }
 
     return new Promise(resolve => {
       requestAnimationFrame(() => {
@@ -150,8 +167,40 @@
         reportError("Element not found: " + data.selector);
         return;
       }
-      const pos = await drawMarker(el);
+      const pos = await drawMarker(el, true);
       reportPosition(pos, data.command_id);
+
+    } else if (data.action === "mark_no_scroll") {
+      // スクロールせずにマーカー描画（画面内にある前提）
+      const el = findElement(data.selector, data.selector_type || "xpath");
+      if (!el) {
+        reportError("Element not found: " + data.selector);
+        return;
+      }
+      if (!isInViewport(el)) {
+        reportError("Element not in viewport: " + data.selector);
+        return;
+      }
+      const pos = await drawMarker(el, false);
+      reportPosition(pos, data.command_id);
+
+    } else if (data.action === "check") {
+      // 要素の存在 & viewport内か判定のみ（スクロールもマーカーもなし）
+      const el = findElement(data.selector, data.selector_type || "xpath");
+      const result = { command_id: data.command_id, width: 0, height: 0 };
+      if (!el) {
+        result.x = -1; result.y = -1;  // not found in DOM
+      } else if (!isInViewport(el)) {
+        result.x = -2; result.y = -2;  // found but off-screen
+      } else {
+        const rect = el.getBoundingClientRect();
+        const screen = toScreenCoords(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        result.x = screen.x;
+        result.y = screen.y;
+        result.width = rect.width;
+        result.height = rect.height;
+      }
+      reportPosition(result, data.command_id);
 
     } else if (data.action === "mark_center") {
       const pos = drawMarkerAtCenter();

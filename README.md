@@ -83,13 +83,35 @@ wd.close()
 |---------|------|
 | `wd.navigate(url, wait=3.0)` | アドレスバーにURL入力して遷移 |
 | `wd.focus_browser()` | Chromeウィンドウを前面にフォーカス |
+| `wd.move_to_browser_center()` | マウスをブラウザ画面の中央に移動 |
 
 ### 要素クリック（Chrome拡張連携）
 
 | メソッド | 説明 |
 |---------|------|
-| `wd.click_xpath(xpath, timeout=None)` | XPathで要素を物理クリック |
-| `wd.click_css(selector, timeout=None)` | CSSセレクタで要素を物理クリック |
+| `wd.click_xpath(xpath)` | XPathで要素を物理クリック |
+| `wd.click_css(selector)` | CSSセレクタで要素を物理クリック |
+| `wd.click_xpath_with_scroll(xpath, max_scrolls=10, scroll_amount=-3)` | 物理スクロールで画面外の要素を探してクリック（Bot検知対策版） |
+| `wd.click_css_with_scroll(selector, max_scrolls=10, scroll_amount=-3)` | 同上（CSSセレクタ版） |
+
+### 物理スクロール（要素探索）
+
+JSの `scrollIntoView()` を使わず、PyAutoGUIの物理スクロールで要素を画面内に入れます。
+
+| メソッド | 説明 |
+|---------|------|
+| `wd.scroll_to_xpath(xpath, max_scrolls=10, scroll_amount=-3)` | 物理スクロールで要素を画面内に入れる。戻り値: `"visible"` / `"off_screen"` / `"not_found"` |
+| `wd.scroll_to_css(selector, max_scrolls=10, scroll_amount=-3)` | 同上（CSSセレクタ版） |
+
+```python
+# 画面外の要素を物理スクロールで探してクリックする例
+wd.move_to_browser_center()               # スクロールの起点にマウスを移動
+wd.click_xpath_with_scroll(
+    '//*[@id="target"]',
+    max_scrolls=15,   # 最大15回スクロール
+    scroll_amount=-3,  # 1回のスクロール量（負=下方向）
+)
+```
 
 ### 画像認識
 
@@ -99,13 +121,21 @@ wd.close()
 | `wd.wait_for_image(path, timeout=10)` | 画像が表示されるまで待機 |
 | `wd.is_image_exists(path)` | 画像が画面上にあるか判定 (True/False) |
 
+```python
+# 画像の有無で条件分岐
+if wd.is_image_exists("images/button.png"):
+    wd.click_image("images/button.png")
+else:
+    print("not found, skipping")
+```
+
 ### キーボード入力
 
 | メソッド | 説明 |
 |---------|------|
 | `wd.type_text(text)` | クリップボード経由で入力（日本語対応） |
 | `wd.type_text_slow(text, min_interval, max_interval)` | 一文字ずつタイプ（人間らしい速度揺らぎ） |
-| `wd.press_key(key)` | キー押下 (`"enter"`, `"tab"`, `"escape"` 等) |
+| `wd.press_key(key)` | キー押下 (`"enter"`, `"tab"`, `"escape"`, `"down"` 等) |
 | `wd.hotkey(*keys)` | ホットキー (`wd.hotkey("ctrl", "c")` 等) |
 
 ### マウス操作
@@ -113,6 +143,7 @@ wd.close()
 | メソッド | 説明 |
 |---------|------|
 | `wd.move_mouse(x, y, human=True)` | 座標へ移動（ベジェ曲線で自然な軌跡） |
+| `wd.move_to_browser_center()` | ブラウザ画面中央にマウスを移動 |
 | `wd.scroll(clicks, x=None, y=None)` | ホイールスクロール（正=上, 負=下） |
 | `wd.drag_to(sx, sy, ex, ey)` | ドラッグ操作 |
 | `wd.get_mouse_position()` | 現在のマウス座標を取得 |
@@ -124,6 +155,24 @@ wd.close()
 | `wd.random_sleep(min_sec, max_sec)` | ランダム秒数待機（Bot検知対策） |
 | `wd.sleep(seconds)` | 固定秒数待機 |
 | `wd.screenshot(filepath=None, region=None)` | スクリーンショット撮影 |
+
+### エラーハンドリング（on_error）
+
+要素が見つからない場合の動作を制御できます。
+
+| 値 | 動作 |
+|----|------|
+| `"raise"` | 例外（RuntimeError）を投げて停止（デフォルト） |
+| `"continue"` | 警告ログを出力し、Falseを返して処理を続行 |
+
+```python
+# デフォルトを設定（全メソッドに適用）
+wd = Wider(on_error="continue")
+
+# メソッド単位で個別に上書きも可能
+wd.click_xpath('//*[@id="required"]', on_error="raise")     # これは必須、なければ停止
+wd.click_xpath('//*[@id="optional"]', on_error="continue")  # これは任意、なければスキップ
+```
 
 ## サンプル：Google検索
 

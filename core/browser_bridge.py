@@ -192,6 +192,84 @@ class BrowserBridge:
             self.state.current_command = {"action": "idle"}
         return None
 
+    def check_element(self, selector, selector_type="xpath", timeout=5.0):
+        """
+        要素の存在と画面内表示を確認（スクロールもマーカーもなし）
+
+        Returns:
+            "visible"    - DOMにあり画面内に表示されている
+            "off_screen" - DOMにあるが画面外
+            "not_found"  - DOMに存在しない
+        """
+        command_id = f"chk_{time.time()}"
+        self.state.position_event.clear()
+        self.state.error_event.clear()
+        self.state.last_position = None
+
+        with self.state.lock:
+            self.state.current_command = {
+                "action": "check",
+                "selector": selector,
+                "selector_type": selector_type,
+                "command_id": command_id,
+            }
+
+        start_time = time.time()
+        while time.time() - start_time < timeout:
+            if self.state.position_event.wait(timeout=0.1):
+                with self.state.lock:
+                    self.state.current_command = {"action": "idle"}
+                pos = self.state.last_position
+                if pos["x"] == -1:
+                    return "not_found"
+                elif pos["x"] == -2:
+                    return "off_screen"
+                else:
+                    return "visible"
+            if self.state.error_event.is_set():
+                with self.state.lock:
+                    self.state.current_command = {"action": "idle"}
+                return "not_found"
+
+        with self.state.lock:
+            self.state.current_command = {"action": "idle"}
+        return "not_found"
+
+    def request_marker_no_scroll(self, selector, selector_type="xpath", timeout=5.0):
+        """
+        スクロールせずにマーカー描画（要素が画面内にある前提）
+
+        Returns:
+            dict: {"x": int, "y": int, ...} or None
+        """
+        command_id = f"cmd_{time.time()}"
+        self.state.position_event.clear()
+        self.state.error_event.clear()
+        self.state.last_position = None
+
+        with self.state.lock:
+            self.state.current_command = {
+                "action": "mark_no_scroll",
+                "selector": selector,
+                "selector_type": selector_type,
+                "command_id": command_id,
+            }
+
+        start_time = time.time()
+        while time.time() - start_time < timeout:
+            if self.state.position_event.wait(timeout=0.1):
+                with self.state.lock:
+                    self.state.current_command = {"action": "idle"}
+                return self.state.last_position
+            if self.state.error_event.is_set():
+                with self.state.lock:
+                    self.state.current_command = {"action": "idle"}
+                return None
+
+        with self.state.lock:
+            self.state.current_command = {"action": "idle"}
+        return None
+
     def request_mark_center(self, timeout=10.0):
         """
         ブラウザ画面中央にマーカーを描画（XPath不要の診断用）

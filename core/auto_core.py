@@ -76,15 +76,24 @@ class Wider:
         wd.random_sleep(1.0, 2.5)
     """
 
-    def __init__(self, bridge_port=58745, marker_timeout=10.0, check_connection=True):
+    # エラー時の動作定数
+    RAISE = "raise"        # 例外を投げて停止
+    CONTINUE = "continue"  # ログを出して処理を続行
+
+    def __init__(self, bridge_port=58745, marker_timeout=10.0,
+                 check_connection=True, on_error="raise"):
         """
         Args:
             bridge_port: ローカルサーバーのポート番号
             marker_timeout: マーカー描画のデフォルトタイムアウト(秒)
             check_connection: 起動時に拡張機能との接続を確認するか
+            on_error: 要素が見つからない時のデフォルト動作
+                      "raise"    = 例外を投げて停止
+                      "continue" = ログを出して処理を続行
         """
         self.bridge = BrowserBridge(port=bridge_port)
         self.marker_timeout = marker_timeout
+        self.on_error = on_error
         self.bridge.start()
         print(f"[Wider] Server started on 127.0.0.1:{bridge_port}")
 
@@ -103,6 +112,27 @@ class Wider:
     def close(self):
         """リソースを解放"""
         self.bridge.stop()
+
+    def _handle_error(self, message, on_error=None):
+        """
+        エラー処理の共通メソッド
+
+        Args:
+            message: エラーメッセージ
+            on_error: "raise" or "continue"。None=インスタンスのデフォルト使用。
+
+        Returns:
+            False (on_error="continue" の場合)
+
+        Raises:
+            RuntimeError (on_error="raise" の場合)
+        """
+        mode = on_error if on_error else self.on_error
+        if mode == self.RAISE:
+            raise RuntimeError(f"[Wider] {message}")
+        else:
+            print(f"[Wider] WARNING: {message} -> skipped")
+            return False
 
     def __enter__(self):
         return self
@@ -126,6 +156,22 @@ class Wider:
             return True
         print("[Wider] WARNING: Chrome window not found.")
         return False
+
+    def move_to_browser_center(self):
+        """
+        マウスをブラウザ画面の中央（上下左右中央）に移動する
+
+        Returns:
+            bool: 成功=True
+        """
+        self.focus_browser()
+        pos = self.bridge.request_mark_center(timeout=5.0)
+        if pos is None:
+            print("[Wider] WARNING: Could not get browser center position.")
+            return False
+        self.bridge.remove_marker()
+        self._human_move(pos["x"], pos["y"])
+        return True
 
     def navigate(self, url, wait=3.0):
         """
@@ -169,60 +215,158 @@ class Wider:
         else:
             print("[Wider] WARNING: Extension did not reconnect after navigation.")
 
-    def click_xpath(self, xpath, timeout=None):
+    def scroll_to_xpath(self, xpath, max_scrolls=10, scroll_amount=-3,
+                        scroll_interval_min=0.5, scroll_interval_max=1.2,
+                        on_error=None):
         """
-        XPath で指定した要素を物理クリック
+        物理スクロールで要素を画面内に入れる（JS scrollIntoView を使わない）
 
-        1. 拡張機能にXPathを送信
-        2. マーカーが描画されるのを待機
-        3. マーカーの座標に PyAutoGUI で物理クリック
-        4. マーカーを除去
+        Args:
+            xpath: 探す要素のXPath
+            max_scrolls: 最大スクロール回数
+            scroll_amount: 1回のスクロール量（負=下方向, 正=上方向）
+            on_error: "raise" / "continue" / None(デフォルト設定を使用)
+
+        Returns:
+            "visible" / "off_screen" / "not_found"
+        """
+        return self._scroll_to_selector(xpath, "xpath", max_scrolls, scroll_amount,
+                                        scroll_interval_min, scroll_interval_max, on_error)
+
+    def scroll_to_css(self, css_selector, max_scrolls=10, scroll_amount=-3,
+                      scroll_interval_min=0.5, scroll_interval_max=1.2,
+                      on_error=None):
+        """CSSセレクタ版の scroll_to_xpath"""
+        return self._scroll_to_selector(css_selector, "css", max_scrolls, scroll_amount,
+                                        scroll_interval_min, scroll_interval_max, on_error)
+
+    def _scroll_to_selector(self, selector, selector_type, max_scrolls, scroll_amount,
+                            interval_min, interval_max, on_error=None):
+        """物理スクロールで要素を画面内に入れる共通処理"""
+        self.focus_browser()
+
+        for i in range(max_scrolls + 1):
+            status = self.bridge.check_element(selector, selector_type)
+
+            if status == "not_found":
+                self._handle_error(f"Element not in DOM: {selector}", on_error)
+                return "not_found"
+
+            if status == "visible":
+                print(f"[Wider] Element found in viewport (scroll #{i})")
+                return "visible"
+
+            # off_screen → 物理スクロール
+            if i < max_scrolls:
+                jitter = random.randint(-1, 1)
+                pyautogui.scroll(scroll_amount + jitter)
+                self.random_sleep(interval_min, interval_max)
+
+        self._handle_error(f"Element still off-screen after {max_scrolls} scrolls: {selector}", on_error)
+        return "off_screen"
+
+    def click_xpath_with_scroll(self, xpath, max_scrolls=10, scroll_amount=-3,
+                                timeout=None, on_error=None):
+        """
+        物理スクロールで要素を見つけてクリック（Bot検知対策版）
 
         Args:
             xpath: クリック対象のXPath
-            timeout: タイムアウト秒数（None=デフォルト値使用）
+            max_scrolls: 最大スクロール回数
+            scroll_amount: 1回のスクロール量（負=下方向）
+            on_error: "raise" / "continue" / None(デフォルト設定を使用)
 
         Returns:
             bool: クリック成功=True
         """
-        return self._click_selector(xpath, "xpath", timeout)
+        result = self.scroll_to_xpath(xpath, max_scrolls=max_scrolls,
+                                      scroll_amount=scroll_amount, on_error=on_error)
+        if result != "visible":
+            return False
+        return self._click_selector_no_scroll(xpath, "xpath", timeout, on_error)
 
-    def click_css(self, css_selector, timeout=None):
-        """
-        CSSセレクタで指定した要素を物理クリック
+    def click_css_with_scroll(self, css_selector, max_scrolls=10, scroll_amount=-3,
+                              timeout=None, on_error=None):
+        """CSSセレクタ版の click_xpath_with_scroll"""
+        result = self.scroll_to_css(css_selector, max_scrolls=max_scrolls,
+                                    scroll_amount=scroll_amount, on_error=on_error)
+        if result != "visible":
+            return False
+        return self._click_selector_no_scroll(css_selector, "css", timeout, on_error)
 
-        Args:
-            css_selector: クリック対象のCSSセレクタ
-            timeout: タイムアウト秒数
-
-        Returns:
-            bool: クリック成功=True
-        """
-        return self._click_selector(css_selector, "css", timeout)
-
-    def _click_selector(self, selector, selector_type, timeout=None):
-        """セレクタによるクリックの共通処理"""
+    def _click_selector_no_scroll(self, selector, selector_type, timeout=None, on_error=None):
+        """スクロールなしでマーカー描画 → クリック"""
         if timeout is None:
             timeout = self.marker_timeout
 
-        # Chromeを前面に
         self.focus_browser()
-
-        position = self.bridge.request_marker(selector, selector_type, timeout)
+        position = self.bridge.request_marker_no_scroll(selector, selector_type, timeout)
 
         if position is None:
-            print(f"[ERROR] Element not found: [{selector_type}] {selector}")
-            return False
+            return self._handle_error(
+                f"Element not in viewport: [{selector_type}] {selector}", on_error)
 
         screen_x = position["x"]
         screen_y = position["y"]
         print(f"[Wider] Click target: ({screen_x}, {screen_y})")
 
-        # 人間らしい微小なブレ
         target_x = screen_x + random.randint(-2, 2)
         target_y = screen_y + random.randint(-2, 2)
 
-        # 自然なカーブでマウスを移動してクリック
+        self._human_move(target_x, target_y)
+        time.sleep(random.uniform(0.03, 0.1))
+        pyautogui.click()
+
+        self.bridge.remove_marker()
+        return True
+
+    def click_xpath(self, xpath, timeout=None, on_error=None):
+        """
+        XPath で指定した要素を物理クリック
+
+        Args:
+            xpath: クリック対象のXPath
+            timeout: タイムアウト秒数（None=デフォルト値使用）
+            on_error: "raise" / "continue" / None(デフォルト設定を使用)
+
+        Returns:
+            bool: クリック成功=True
+        """
+        return self._click_selector(xpath, "xpath", timeout, on_error)
+
+    def click_css(self, css_selector, timeout=None, on_error=None):
+        """
+        CSSセレクタで指定した要素を物理クリック
+
+        Args:
+            css_selector: クリック対象のCSSセレクタ
+            on_error: "raise" / "continue" / None(デフォルト設定を使用)
+
+        Returns:
+            bool: クリック成功=True
+        """
+        return self._click_selector(css_selector, "css", timeout, on_error)
+
+    def _click_selector(self, selector, selector_type, timeout=None, on_error=None):
+        """セレクタによるクリックの共通処理"""
+        if timeout is None:
+            timeout = self.marker_timeout
+
+        self.focus_browser()
+
+        position = self.bridge.request_marker(selector, selector_type, timeout)
+
+        if position is None:
+            return self._handle_error(
+                f"Element not found: [{selector_type}] {selector}", on_error)
+
+        screen_x = position["x"]
+        screen_y = position["y"]
+        print(f"[Wider] Click target: ({screen_x}, {screen_y})")
+
+        target_x = screen_x + random.randint(-2, 2)
+        target_y = screen_y + random.randint(-2, 2)
+
         self._human_move(target_x, target_y)
         time.sleep(random.uniform(0.03, 0.1))
         pyautogui.click()
@@ -291,7 +435,7 @@ class Wider:
     #  画像認識（低スペックチューニング済）
     # =========================================================
 
-    def click_image(self, image_path, confidence=0.8, timeout=10, region=None):
+    def click_image(self, image_path, confidence=0.8, timeout=10, region=None, on_error=None):
         """
         画面から画像を探してクリック（見つかるまでリトライ）
 
@@ -300,14 +444,14 @@ class Wider:
             confidence: マッチング精度 (0.0-1.0)。opencv-python 必須。
             timeout: 最大待機秒数
             region: 検索範囲 (left, top, width, height)。None=全画面。
+            on_error: "raise" / "continue" / None(デフォルト設定を使用)
 
         Returns:
             bool: クリック成功=True
         """
         location = self._find_image(image_path, confidence, timeout, region)
         if location is None:
-            print(f"[ERROR] 画像が見つかりません: {image_path}")
-            return False
+            return self._handle_error(f"Image not found: {image_path}", on_error)
 
         center = pyautogui.center(location)
         target_x = center.x + random.randint(-2, 2)
