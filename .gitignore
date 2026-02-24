@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# Virtual environment
+venv/
+.venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# User scripts (created by each user)
+user_scripts/*
+!user_scripts/.gitkeep
+!user_scripts/images/
+user_scripts/images/*
+!user_scripts/images/.gitkeep
+
+# Logs
+*.log
